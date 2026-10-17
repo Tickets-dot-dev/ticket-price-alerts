@@ -38,6 +38,15 @@ SAMPLE = "--sample" in sys.argv
 API_KEY = "" if SAMPLE else os.environ["TICKETS_DEV_KEY"]
 SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL")
 
+# On a host like Railway, set these instead of editing the lists above:
+# EVENT_URLS, one URL per line or comma-separated; RULES_JSON, the rules as a
+# JSON list; ALERTS_DB, where to keep the database (on a persistent volume).
+if os.environ.get("EVENT_URLS"):
+    EVENT_URLS = [u.strip() for u in os.environ["EVENT_URLS"].replace(",", "\n").splitlines() if u.strip()]
+if os.environ.get("RULES_JSON"):
+    RULES = json.loads(os.environ["RULES_JSON"])
+DB_PATH = os.environ.get("ALERTS_DB", "alerts.db")
+
 SCHEMA = """
 create table if not exists snapshots (
   id integer primary key,
@@ -219,7 +228,7 @@ def process(db, url, snapshot):
 
 
 def main():
-    db = sqlite3.connect(":memory:" if SAMPLE else "alerts.db")
+    db = sqlite3.connect(":memory:" if SAMPLE else DB_PATH)
     db.executescript(SCHEMA)
     if SAMPLE:
         for snapshot in sample_runs():

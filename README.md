@@ -64,6 +64,20 @@ Edit two lists at the top of `alerts.py`:
   - `new_listings`: a listing that wasn't in the last capture.
   - `tickets_drop_pct`: total tickets matching the filters fell by at least this percent since the last capture.
 
+## Deploy on Railway
+
+`railway.json` runs it as a cron job every 15 minutes: one pass, then exit. Add a volume mounted at `/data`, then set these variables:
+
+| Variable | Value |
+|---|---|
+| `TICKETS_DEV_KEY` | Your `tk_live_` key (the sandbox only returns fixed samples) |
+| `EVENT_URLS` | Event URLs, comma-separated or one per line |
+| `RULES_JSON` | The rules as JSON, e.g. `[{"name": "Pair at $420 or less", "quantity": 2, "max_price": 420}]` |
+| `ALERTS_DB` | `/data/alerts.db`, so each run compares with the last one |
+| `SLACK_WEBHOOK_URL` | Optional: without it, alerts go to the deploy logs |
+
+Without `EVENT_URLS` and `RULES_JSON`, it uses the lists at the top of `alerts.py`.
+
 ## What it gets right
 
 - **Removed listings aren't sales.** A listing can disappear because it sold, was delisted or was repriced into another section. The capture can't tell which, and the alert says so.
