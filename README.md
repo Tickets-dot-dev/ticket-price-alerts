@@ -20,6 +20,22 @@ stubhub at 2026-12-01T16:00:00Z: 2 listings
 
 `--sample` replays five made-up snapshots: a baseline, a price drop with a new listing, a failed capture, an empty capture and a sell-down. It needs no key and spends no credits.
 
+## StubHub price alerts
+
+To watch only StubHub, put just the StubHub event page in `EVENT_URLS` and set your target all-in price per ticket:
+
+```python
+EVENT_URLS = [
+    "https://www.stubhub.com/the-eagles-las-vegas-tickets-12-11-2026/event/161551904",
+]
+RULES = [
+    {"name": "Pair under $420 on StubHub", "quantity": 2, "max_price": 420},
+    {"name": "New StubHub listing in section 110", "sections": ["110"], "new_listings": True},
+]
+```
+
+StubHub prices are all-in already, with fees included in the price shown. So `max_price` compares what you'd actually pay per ticket, before tax. The same works for Ticketmaster, SeatGeek, Vivid Seats, TickPick, Gametime and Viagogo: add their URLs for the same show, and each marketplace is compared with itself.
+
 ## Run it
 
 Python 3 with `requests`. Tested on Python 3.14.
