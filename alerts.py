@@ -1,11 +1,13 @@
 """Ticket price and inventory alerts, one pass per run.
 
-    python alerts.py           # capture, compare with the last snapshot, notify
-    python alerts.py --sample  # replay made-up sample snapshots: no key, no credits
+    python alerts.py           # capture, compare with earlier snapshots, notify
+    python alerts.py --sample  # replay real saved captures: no key, no credits
 
 Run it on a schedule. Each pass captures every URL in EVENT_URLS once,
-compares each capture with the last good one from the same marketplace, and
-posts what matches RULES to Slack (or prints it, without SLACK_WEBHOOK_URL).
+compares each capture with the last two good ones from the same marketplace,
+and posts what matches RULES to Slack (or prints it, without SLACK_WEBHOOK_URL).
+A listing only counts as gone once it's missing from two captures in a row:
+two captures minutes apart don't always return exactly the same listings.
 """
 import json
 import os
@@ -26,12 +28,12 @@ EVENT_URLS = [
 # A listing must pass every filter in a rule (sections, rows, quantity), then
 # the rule's trigger decides whether to alert. Leave a filter out to match any.
 RULES = [
-    {"name": "Pair in section 110 at $420 or less",
-     "sections": ["110"], "quantity": 2, "max_price": 420},
-    {"name": "New listing in section 110",
-     "sections": ["110"], "new_listings": True},
-    {"name": "Section 110 tickets down 25% or more",
-     "sections": ["110"], "tickets_drop_pct": 25},
+    {"name": "Pair in section 110 at $390 or less",
+     "sections": ["110"], "quantity": 2, "max_price": 390},
+    {"name": "Section 110 tickets down 20% or more",
+     "sections": ["110"], "tickets_drop_pct": 20},
+    # Also available: {"name": "...", "sections": ["110"], "new_listings": True}.
+    # Some marketplaces relist under new ids, so new-listing alerts can be noisy.
 ]
 
 SAMPLE = "--sample" in sys.argv
@@ -134,8 +136,19 @@ def describe(listing, snapshot):
             f"{listing['quantity']} tickets, {amount}")
 
 
-def check(rule, previous, snapshot):
-    """Alerts for one rule, as (dedupe key, price, message)."""
+def still_listed(snapshot, earlier):
+    """The listings to count as on sale at this snapshot: everything in it, plus
+    anything from the capture before that's missing only from this one."""
+    keep = {listing_key(l): l for l in snapshot["listings"]}
+    if earlier is not None:
+        for listing in earlier["listings"]:
+            keep.setdefault(listing_key(listing), listing)
+    return keep
+
+
+def check(rule, previous, earlier, snapshot):
+    """Alerts for one rule, as (dedupe key, price, message). previous and
+    earlier are the last two good snapshots, newest first (either can be None)."""
     now = [l for l in snapshot["listings"] if matches(rule, l)]
     scope = f"{rule['name']}|{snapshot['source']}"
     found = []
@@ -147,15 +160,19 @@ def check(rule, previous, snapshot):
                               f"{rule['name']}: {describe(listing, snapshot)}"))
     if previous is None:
         return found  # the first snapshot is the baseline: nothing to diff yet
-    before = {listing_key(l): l for l in previous["listings"] if matches(rule, l)}
+    seen = {listing_key(l) for s in (previous, earlier) if s for l in s["listings"]}
     if rule.get("new_listings"):
         for listing in now:
-            if listing_key(listing) not in before:
+            if listing_key(listing) not in seen:
                 found.append((f"{scope}|{listing_key(listing)}", None,
                               f"{rule['name']}: {describe(listing, snapshot)}"))
     if "tickets_drop_pct" in rule:
-        old = sum(l["quantity"] for l in before.values())
-        new = sum(l["quantity"] for l in now)
+        # Gone means missing from this capture and the one before it. "Then" is the
+        # larger of the last two counts, so a listing relisted under a new id isn't
+        # counted twice.
+        tickets = lambda listings: sum(l["quantity"] for l in listings if matches(rule, l))
+        old = max(tickets(s["listings"]) for s in (previous, earlier) if s)
+        new = tickets(still_listed(snapshot, previous).values())
         if old and (old - new) * 100 / old >= rule["tickets_drop_pct"]:
             found.append((f"{scope}|{snapshot['capturedAt']}", None,
                           f"{rule['name']}: {snapshot['source']} went from {old} to "
@@ -184,25 +201,25 @@ def notify(message, url):
 
 
 def process(db, url, snapshot):
-    """Compare one capture with the last good one and send what's new."""
+    """Compare one capture with the last two good ones and send what's new."""
     if not snapshot["listings"] and not snapshot["note"]:
         # No listings and no notice saying why (sold out, canceled, not on
         # sale) looks like a partial page, not a sell-out. Keep the old
         # baseline and let the next capture decide.
         print(f"{snapshot['source']}: empty capture, ignored")
         return
-    row = db.execute(
-        "select body from snapshots where event_url = ? order by id desc limit 1",
+    rows = db.execute(
+        "select body from snapshots where event_url = ? order by id desc limit 2",
         (url,),
-    ).fetchone()
-    previous = json.loads(row[0]) if row else None
+    ).fetchall()
+    previous, earlier = ([json.loads(r[0]) for r in rows] + [None, None])[:2]
     print(f"{snapshot['source']} at {snapshot['capturedAt']}: "
           f"{len(snapshot['listings'])} listings"
           + ("" if previous else ", first snapshot: the baseline"))
 
     delivered = True
     for rule in RULES:
-        for key, price, message in check(rule, previous, snapshot):
+        for key, price, message in check(rule, previous, earlier, snapshot):
             if already_sent(db, key, price):
                 continue
             if notify(message, snapshot["sourceUrl"]):
@@ -232,10 +249,7 @@ def main():
     db.executescript(SCHEMA)
     if SAMPLE:
         for snapshot in sample_runs():
-            if snapshot is None:
-                print("stubhub: capture failed, will retry next run")
-            else:
-                process(db, snapshot["sourceUrl"], snapshot)
+            process(db, snapshot["sourceUrl"], snapshot)
         return
     for url in EVENT_URLS:
         try:
@@ -248,28 +262,35 @@ def main():
 
 
 def sample_runs():
-    """Five passes over one marketplace. Made-up listings in the snapshot
-    schema, trimmed to the fields this script reads."""
-    def listing(listing_id, section, row, quantity, price, sellable_quantities=""):
-        return {"listingId": listing_id, "section": section, "row": row,
-                "quantity": quantity, "totalPrice": price, "seats": "",
-                "sellableQuantities": sellable_quantities or str(quantity)}
+    """Real saved captures of the Eagles at Sphere, Las Vegas, Dec 11, 2026,
+    trimmed to section 110 and the fields this script reads. Vivid Seats over
+    four days, and StubHub in one half hour, when captures minutes apart
+    didn't return the same listings."""
+    VS = "https://www.vividseats.com/the-eagles-tickets-las-vegas-sphere-at-the-venetian-resort-12-11-2026--concerts-adult-contemporary/production/7256971"
+    SH = "https://www.stubhub.com/the-eagles-las-vegas-tickets-12-11-2026/event/161551904"
+    # (listing id, row, quantity, sellable quantities, all-in price per ticket)
+    vs = {
+        "2026-10-14T15:04:38Z": [("VB17446211114", "34", 2, "2", 413), ("VB17508470500", "28", 2, "2", 423), ("VB17477880051", "36", 2, "2", 426), ("VB17508470065", "27", 2, "2", 436), ("VB17446384957", "36", 4, "2,4", 436), ("VB16889394915", "24", 3, "1,3", 443), ("VB17445826661", "35", 8, "1,2,3,4,5,6,8", 443), ("VB17520348890", "33", 4, "2,4", 444), ("VB17446179990", "34", 8, "1,2,3,4,5,6,8", 447), ("VB16889394913", "25", 2, "2", 457), ("VB17520348516", "32", 4, "2,4", 457), ("VB17508470491", "26", 2, "2", 461), ("VB17520350229", "31", 4, "2,4", 470), ("VB17445553236", "23", 8, "1,2,3,4,5,6,8", 549), ("VB17446648587", "24", 4, "2,4", 702), ("VB17446661335", "28", 5, "1,2,3,5", 702), ("VB17445579836", "26", 4, "2,4", 702), ("VB16738688658", "20", 4, "1,2,3,4", 2199)],
+        "2026-10-16T03:04:46Z": [("VB17550216158", "36", 2, "2", 388), ("VB17550216391", "35", 4, "2,4", 415), ("VB17550777861", "27", 2, "2", 418), ("VB17550777547", "34", 2, "2", 422), ("VB17550777222", "33", 4, "2,4", 424), ("VB17550778096", "36", 4, "2,4", 424), ("VB17550776776", "35", 8, "1,2,3,4,5,6,8", 431), ("VB17550777572", "34", 8, "1,2,3,4,5,6,8", 435), ("VB17550776263", "32", 4, "2,4", 437), ("VB17550778560", "26", 2, "2", 442), ("VB16889394915", "24", 3, "1,3", 443), ("VB17550778401", "31", 4, "2,4", 450), ("VB16889394913", "25", 2, "2", 457), ("VB17445553236", "23", 8, "1,2,3,4,5,6,8", 549), ("VB17446661335", "28", 5, "1,2,3,5", 702), ("VB17446648587", "24", 4, "2,4", 702), ("VB17445579836", "26", 4, "2,4", 702), ("VB16738688658", "20", 4, "1,2,3,4", 2199)],
+        "2026-10-17T15:10:41Z": [("VB17559480588", "36", 2, "2", 383), ("VB17559480683", "35", 4, "2,4", 410), ("VB17550777861", "27", 2, "2", 418), ("VB17550777547", "34", 2, "2", 422), ("VB17550777222", "33", 4, "2,4", 424), ("VB17550778096", "36", 4, "2,4", 424), ("VB17550776776", "35", 8, "1,2,3,4,5,6,8", 431), ("VB17550777572", "34", 8, "1,2,3,4,5,6,8", 435), ("VB17550776263", "32", 4, "2,4", 437), ("VB17550778560", "26", 2, "2", 442), ("VB16889394915", "24", 3, "1,3", 443), ("VB17550778401", "31", 4, "2,4", 450), ("VB16889394913", "25", 2, "2", 457), ("VB17445553236", "23", 8, "1,2,3,4,5,6,8", 549), ("VB17446648587", "24", 4, "2,4", 702), ("VB17446661335", "28", 5, "1,2,3,5", 702), ("VB17445579836", "26", 4, "2,4", 702), ("VB16738688658", "20", 4, "1,2,3,4", 2199)],
+        "2026-10-18T15:10:29Z": [("VB17559480588", "36", 2, "2", 403), ("VB17550777861", "27", 2, "2", 418), ("VB17550777547", "34", 2, "2", 422), ("VB17550777222", "33", 4, "2,4", 424), ("VB17550778096", "36", 4, "2,4", 424), ("VB17550776776", "35", 8, "1,2,3,4,5,6,8", 431), ("VB17550777572", "34", 8, "1,2,3,4,5,6,8", 435), ("VB17550776263", "32", 4, "2,4", 437), ("VB17550778560", "26", 2, "2", 442), ("VB16889394915", "24", 3, "1,3", 443), ("VB17550778401", "31", 4, "2,4", 450), ("VB16889394913", "25", 2, "2", 457), ("VB17445553236", "23", 8, "1,2,3,4,5,6,8", 549), ("VB17446648587", "24", 4, "2,4", 702), ("VB17446661335", "28", 5, "1,2,3,5", 702), ("VB17445579836", "26", 4, "2,4", 702), ("VB16738688658", "20", 4, "1,2,3,4", 2199)],
+    }
+    sh_all = [("13393273250", "36", 2, "2", 410.58), ("14275456839", "27", 2, "2", 421.41), ("14378936820", "26", 2, "2", 446.52), ("13785298384", "24", 3, "1,3", 456.81), ("13785298382", "25", 2, "2", 470.77), ("13375105514", "23", 8, "1,2,3,4,5,6,8", 554.29), ("14343971595", "16", 2, "2", 839.75), ("13711192541", "21", 2, "2", 875.95), ("13711192539", "23", 2, "2", 875.95)]
+    without = lambda *ids: [l for l in sh_all if l[0] not in ids]
+    sh = {
+        "2026-10-16T05:05:00Z": sh_all,
+        "2026-10-16T05:06:51Z": sh_all,
+        "2026-10-16T05:34:58Z": without("13785298384", "14343971595"),
+        "2026-10-16T05:35:00Z": without("14343971595", "13711192541", "13711192539"),
+    }
 
-    def snapshot(time_utc, listings, note=""):
-        return {"source": "stubhub", "currency": "USD", "note": note,
-                "sourceUrl": "https://www.stubhub.com/sample/event/1",
-                "capturedAt": f"2026-12-01T{time_utc}:00Z", "listings": listings}
+    def snapshot(source, url, captured_at, rows):
+        return {"source": source, "currency": "USD", "note": "", "sourceUrl": url, "capturedAt": captured_at,
+                "listings": [{"listingId": i, "section": "110", "row": r, "quantity": q, "sellableQuantities": sq,
+                              "totalPrice": price, "seats": ""} for i, r, q, sq, price in rows]}
 
-    a, b = listing("A", "110", "33", 2, 455), listing("B", "110", "36", 2, 414)
-    c, d = listing("C", "409", "3", 3, 451, "1,3"), listing("D", "110", "12", 4, 398, "2,4")
-    return [
-        snapshot("12:00", [a, b, c]),                       # baseline
-        snapshot("13:00", [dict(a, totalPrice=409), b, d]),  # A drops, C gone, D new
-        None,                                               # failed capture
-        snapshot("15:00", []),                              # empty, no note
-        snapshot("16:00", [dict(a, totalPrice=409), d]),     # B gone
-    ]
-
+    return ([snapshot("vividseats", VS, t, rows) for t, rows in vs.items()]
+            + [snapshot("stubhub", SH, t, rows) for t, rows in sh.items()])
 
 if __name__ == "__main__":
     main()
