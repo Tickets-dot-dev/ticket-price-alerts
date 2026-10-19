@@ -17,23 +17,30 @@ import time
 
 import requests
 
-# One show on each marketplace, from the sources[].url of /v1/events. This
-# example is the Eagles at Sphere, Las Vegas, on December 11, 2026.
+# The show to watch: one event page per marketplace, from the sources[].url of
+# GET /v1/events (never billed). Each URL is one capture per run.
 EVENT_URLS = [
-    "https://www.stubhub.com/the-eagles-las-vegas-tickets-12-11-2026/event/161551904",
-    "https://www.vividseats.com/the-eagles-tickets-las-vegas-sphere-at-the-venetian-resort-12-11-2026--concerts-adult-contemporary/production/7256971",
-    "https://seatgeek.com/eagles-tickets/las-vegas-nevada-sphere-2026-12-11-8-30-pm/concert/18355052",
+    # "https://www.stubhub.com/...",
+    # "https://seatgeek.com/...",
 ]
 
 # A listing must pass every filter in a rule (sections, rows, quantity), then
 # the rule's trigger decides whether to alert. Leave a filter out to match any.
+# Set your own section and price: sections as each marketplace spells them,
+# prices all-in per ticket.
 RULES = [
+    {"name": "Pair at $250 or less", "quantity": 2, "max_price": 250},
+    {"name": "Tickets down 20% or more", "tickets_drop_pct": 20},
+    # Also available: {"name": "...", "sections": ["110"], "new_listings": True}.
+    # Some marketplaces relist under new ids, so new-listing alerts can be noisy.
+]
+
+# The rules --sample replays, for the saved Eagles captures in sample_runs().
+SAMPLE_RULES = [
     {"name": "Pair in section 110 at $390 or less",
      "sections": ["110"], "quantity": 2, "max_price": 390},
     {"name": "Section 110 tickets down 20% or more",
      "sections": ["110"], "tickets_drop_pct": 20},
-    # Also available: {"name": "...", "sections": ["110"], "new_listings": True}.
-    # Some marketplaces relist under new ids, so new-listing alerts can be noisy.
 ]
 
 SAMPLE = "--sample" in sys.argv
@@ -153,11 +160,11 @@ def check(rule, previous, earlier, snapshot):
     scope = f"{rule['name']}|{snapshot['source']}"
     found = []
     if "max_price" in rule:
-        for listing in now:
-            price = price_of(listing)
-            if price and price <= rule["max_price"]:
-                found.append((f"{scope}|{listing_key(listing)}", price,
-                              f"{rule['name']}: {describe(listing, snapshot)}"))
+        # One alert per rule and marketplace: the cheapest matching listing.
+        priced = [l for l in now if price_of(l) and price_of(l) <= rule["max_price"]]
+        if priced:
+            best = min(priced, key=price_of)
+            found.append((scope, price_of(best), f"{rule['name']}: {describe(best, snapshot)}"))
     if previous is None:
         return found  # the first snapshot is the baseline: nothing to diff yet
     seen = {listing_key(l) for s in (previous, earlier) if s for l in s["listings"]}
@@ -218,7 +225,7 @@ def process(db, url, snapshot):
           + ("" if previous else ", first snapshot: the baseline"))
 
     delivered = True
-    for rule in RULES:
+    for rule in SAMPLE_RULES if SAMPLE else RULES:
         for key, price, message in check(rule, previous, earlier, snapshot):
             if already_sent(db, key, price):
                 continue
@@ -258,6 +265,9 @@ def main():
         for snapshot in sample_runs():
             process(db, snapshot["sourceUrl"], snapshot)
         return
+    if not EVENT_URLS:
+        raise SystemExit("Set EVENT_URLS to the event pages to watch: the sources[].url "
+                         "of GET https://api.tickets.dev/v1/events?query=<show>.")
     for url in EVENT_URLS:
         try:
             snapshot = capture(url)

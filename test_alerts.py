@@ -56,6 +56,11 @@ class Check(unittest.TestCase):
         found = alerts.check(NEW, previous, earlier, now)
         self.assertEqual([key.split("|")[-1] for key, _, _ in found], ["c"])
 
+    def test_price_alerts_once_with_the_cheapest(self):
+        now = snapshot("1", listing("a", price=380), listing("b", price=350), listing("c", price=370))
+        found = alerts.check(PRICE, None, None, now)
+        self.assertEqual([(price, "350.00" in message) for _, price, message in found], [(350, True)])
+
     def test_price_respects_split_rules(self):
         unsplittable = listing("a", quantity=3, price=300)
         unsplittable["sellableQuantities"] = "1,3"
@@ -109,6 +114,15 @@ class Process(unittest.TestCase):
             for at, price in (("1", 385), ("2", 385), ("3", 389), ("4", 380)):
                 alerts.process(self.db, "u", snapshot(at, listing("a", price=price)))
         self.assertEqual(sent.call_count, 2)
+
+
+class Main(unittest.TestCase):
+    def test_no_event_urls_stops_with_a_message(self):
+        with mock.patch.object(alerts, "EVENT_URLS", []), \
+                mock.patch.object(alerts, "DB_PATH", ":memory:"):
+            with self.assertRaises(SystemExit) as stop:
+                alerts.main()
+        self.assertIn("EVENT_URLS", str(stop.exception))
 
 
 class Capture(unittest.TestCase):

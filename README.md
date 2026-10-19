@@ -72,9 +72,9 @@ Then put it on a schedule, on a machine that keeps `alerts.db` between runs:
 
 Edit two lists at the top of `alerts.py`:
 
-- **`EVENT_URLS`:** one event page per marketplace. Get them from `sources[].url` of `GET /v1/events`, which is never billed.
+- **`EVENT_URLS`:** one event page per marketplace. Get them from `sources[].url` of `GET /v1/events`, which is never billed. It starts empty, and a live run stops until you set it.
 - **`RULES`:** each rule filters listings by `sections`, `rows` and `quantity`, then fires on one of three triggers:
-  - `max_price`: an all-in price per ticket at or below this. It alerts again only if the price falls further.
+  - `max_price`: the cheapest matching listing is at or below this all-in price per ticket. One alert per rule and marketplace, and again only if the price falls further.
   - `new_listings`: a listing that wasn't in either of the last two captures.
   - `tickets_drop_pct`: total tickets matching the filters fell by at least this percent. A listing counts as gone once it's missing from two captures in a row.
 
@@ -90,7 +90,7 @@ Edit two lists at the top of `alerts.py`:
 | `ALERTS_DB` | `/data/alerts.db`, so each run compares with the last one |
 | `SLACK_WEBHOOK_URL` | Optional: without it, alerts go to the deploy logs |
 
-Without `EVENT_URLS` and `RULES_JSON`, it uses the lists at the top of `alerts.py`.
+Without `RULES_JSON`, it uses the rules at the top of `alerts.py`. `EVENT_URLS` must be set one way or the other.
 
 ## What it gets right
 
