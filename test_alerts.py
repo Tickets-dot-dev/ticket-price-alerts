@@ -94,6 +94,16 @@ class Process(unittest.TestCase):
         self.assertEqual(sent.call_count, 1)
         self.assertEqual(self.stored(), 1)
 
+    def test_keeps_only_the_last_two_snapshots(self):
+        with mock.patch.object(alerts, "notify", return_value=True):
+            for at in "12345":
+                alerts.process(self.db, "u", snapshot(at, listing("a")))
+            alerts.process(self.db, "other", snapshot("1", listing("a")))
+        kept = self.db.execute(
+            "select captured_at from snapshots where event_url = 'u' order by id").fetchall()
+        self.assertEqual([r[0] for r in kept], ["4", "5"])
+        self.assertEqual(self.stored(), 3)
+
     def test_price_alert_repeats_only_when_lower(self):
         with mock.patch.object(alerts, "notify", return_value=True) as sent:
             for at, price in (("1", 385), ("2", 385), ("3", 389), ("4", 380)):

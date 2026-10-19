@@ -241,6 +241,13 @@ def process(db, url, snapshot):
         "insert into snapshots (event_url, captured_at, body) values (?, ?, ?)",
         (url, snapshot["capturedAt"], json.dumps(snapshot)),
     )
+    # Only the last two are ever read. A capture can be 300 KB, so keeping
+    # every one would add tens of MB a day.
+    db.execute(
+        "delete from snapshots where event_url = ? and id not in "
+        "(select id from snapshots where event_url = ? order by id desc limit 2)",
+        (url, url),
+    )
     db.commit()
 
 

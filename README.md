@@ -99,6 +99,7 @@ Without `EVENT_URLS` and `RULES_JSON`, it uses the lists at the top of `alerts.p
 - **Failed and empty captures don't count as changes.** A failed capture stores nothing. An empty capture with no notice (no "sold out" or "canceled") looks like a partial page, so the old baseline is kept.
 - **Retries are deliberate.** It retries only errors the API marks `retryable` (such as 429), honouring `Retry-After`.
 - **Nothing is lost when Slack fails.** If a message fails to send, the baseline isn't advanced, so the next run finds the change again and retries it.
+- **The database stays small.** Only the last two good snapshots per event URL are kept, since they're all a run compares with. A capture can be 300 KB.
 - **Listings are matched within one marketplace,** by the marketplace's own listing id, or by section, row and seats where it publishes none.
 
 ## What it costs
